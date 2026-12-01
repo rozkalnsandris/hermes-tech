@@ -231,6 +231,68 @@ class DigestResponseResilienceTests(unittest.TestCase):
         self.assertIn("source URL at position 5 not in candidate links", calls[1])
         self.assertTrue(any("semantic retry izdevās" in line for line in logs))
 
+    def _reference_digest(self):
+        payload = self.valid_digest()
+        for index in range(1, 6):
+            payload["digest"] = payload["digest"].replace(
+                f"https://example.com/{index}", f"candidate-id:{index}"
+            )
+        return payload
+
+    def test_candidate_references_render_exact_urls_without_retry(self):
+        core, calls, _ = self.make_core([self._reference_digest()])
+        core._extract_digest_source_candidates = self.url_extractor
+        resilience.install_digest_response_resilience(core)
+        result = json.loads(core.call_deepseek("key", "system", self.candidate_prompt()))
+        self.assertEqual(result, self.valid_digest())
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("candidate-id:", result["digest"])
+
+    def test_invalid_candidate_references_are_retried_not_guessed(self):
+        for old, new in [
+            ("candidate-id:3", "candidate-id:999"),
+            ("candidate-id:3", "candidate-id:2"),
+            ("candidate-id:3", "candidate-id:03"),
+            ("candidate-id:3", "https://example.com/3"),
+        ]:
+            with self.subTest(new=new):
+                bad = self._reference_digest()
+                bad["digest"] = bad["digest"].replace(old, new)
+                core, calls, _ = self.make_core([bad, self._reference_digest()])
+                core._extract_digest_source_candidates = self.url_extractor
+                resilience.install_digest_response_resilience(core)
+                with mock.patch.object(resilience.time, "sleep"):
+                    result = json.loads(
+                        core.call_deepseek("key", "system", self.candidate_prompt())
+                    )
+                self.assertEqual(result, self.valid_digest())
+                self.assertEqual(len(calls), 2)
+
+    def test_candidate_reference_order_mismatch_fails_closed(self):
+        bad = self._reference_digest()
+        bad["selected_ids"] = [1, 3, 2, 4, 5]
+        core, calls, _ = self.make_core([bad, bad, bad])
+        core._extract_digest_source_candidates = self.url_extractor
+        resilience.install_digest_response_resilience(core)
+        with mock.patch.object(resilience.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "selected_ids order"):
+                core.call_deepseek("key", "system", self.candidate_prompt())
+        self.assertEqual(len(calls), 3)
+
+    def test_focused_repair_accepts_explicit_candidate_reference(self):
+        invalid = self._four_complete_sections()
+        focused = self._focused_section(url="candidate-id:5")
+        core, calls, _ = self.make_core([invalid, invalid, invalid, focused])
+        core._extract_digest_source_candidates = self.url_extractor
+        resilience.install_digest_response_resilience(core)
+        with mock.patch.object(resilience.time, "sleep"):
+            result = json.loads(
+                core.call_deepseek("key", "system", self.candidate_prompt())
+            )
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(self.url_extractor(result["digest"])), 5)
+        self.assertNotIn("candidate-id:", result["digest"])
+
     def test_duplicate_source_url_retry(self):
         invalid = self.valid_digest()
         invalid["digest"] = invalid["digest"].replace(
