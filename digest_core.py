@@ -1490,8 +1490,8 @@ def build_digest_user_prompt(cat: str, today: str,
         "DIVERSITY: do not select two articles with the same topic_key. "
         f"Then write the daily digest in the Hermes Tech voice, in English, "
         f"with the title '{meta['title']} — {today}'. "
-        "Per topic: 2-3 sentences (what + why it matters), the source link "
-        "as one plain markdown link, and a substantive Hermes analysis "
+        "Per topic: 2-3 sentences (what + why it matters), one standalone "
+        "source-reference line in the specified candidate ID format, and a substantive Hermes analysis "
         f"({ANALYSIS_TARGET_WORDS} words, {ANALYSIS_TARGET_SENTENCES} sentences). "
         "Plain markdown, no HTML."
         + retry_note +
