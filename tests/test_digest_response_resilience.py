@@ -143,6 +143,8 @@ class DigestResponseResilienceTests(unittest.TestCase):
         self.assertIn("Return exactly 5 source-link lines total", prompt)
         self.assertIn("Each source-link line must be on its own line", prompt)
         self.assertIn("Do not prefix the required link with `Source:`", prompt)
+        self.assertIn("standalone plain-text line candidate-id:123", prompt)
+        self.assertNotIn("Copy each URL exactly", prompt)
         self.assertIn(
             "Do not put the required source link inline inside a prose sentence",
             prompt,
@@ -248,6 +250,53 @@ class DigestResponseResilienceTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("candidate-id:", result["digest"])
 
+    def _plain_reference_digest(self):
+        return {
+            "selected_ids": [1, 2, 3, 4, 5],
+            "digest": "\n".join(f"candidate-id:{index}" for index in range(1, 6)),
+        }
+
+    def test_plain_candidate_ids_render_exact_urls_without_retry(self):
+        core, calls, _ = self.make_core([self._plain_reference_digest()])
+        core._extract_digest_source_candidates = self.url_extractor
+        resilience.install_digest_response_resilience(core)
+        result = json.loads(core.call_deepseek("key", "system", self.candidate_prompt()))
+        self.assertEqual(result, self.valid_digest())
+        self.assertEqual(len(calls), 1)
+
+    def test_plain_candidate_ids_do_not_relax_identity_or_standalone_checks(self):
+        for replacement in (
+            "candidate-id:999", "candidate-id:2", "candidate-id:03",
+            "Source: candidate-id:3", "`candidate-id:3`",
+            "candidate-id:3 and candidate-id:4",
+            "[Source 3](https://example.com/3)",
+        ):
+            with self.subTest(replacement=replacement):
+                bad = self._plain_reference_digest()
+                bad["digest"] = bad["digest"].replace("candidate-id:3", replacement)
+                core, calls, _ = self.make_core([bad, self._plain_reference_digest()])
+                core._extract_digest_source_candidates = self.url_extractor
+                resilience.install_digest_response_resilience(core)
+                with mock.patch.object(resilience.time, "sleep"):
+                    result = json.loads(core.call_deepseek(
+                        "key", "system", self.candidate_prompt()
+                    ))
+                self.assertEqual(result, self.valid_digest())
+                self.assertEqual(len(calls), 2)
+                self.assertIn("standalone plain-text line candidate-id:123", calls[1])
+                self.assertNotIn("Copy source URLs exactly", calls[1])
+
+    def test_plain_candidate_id_order_mismatch_remains_fail_closed(self):
+        bad = self._plain_reference_digest()
+        bad["selected_ids"] = [1, 3, 2, 4, 5]
+        core, calls, _ = self.make_core([bad, bad, bad])
+        core._extract_digest_source_candidates = self.url_extractor
+        resilience.install_digest_response_resilience(core)
+        with mock.patch.object(resilience.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "selected_ids order"):
+                core.call_deepseek("key", "system", self.candidate_prompt())
+        self.assertEqual(len(calls), 3)
+
     def test_invalid_candidate_references_are_retried_not_guessed(self):
         for old, new in [
             ("candidate-id:3", "candidate-id:999"),
@@ -289,6 +338,22 @@ class DigestResponseResilienceTests(unittest.TestCase):
             result = json.loads(
                 core.call_deepseek("key", "system", self.candidate_prompt())
             )
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(self.url_extractor(result["digest"])), 5)
+        self.assertNotIn("candidate-id:", result["digest"])
+
+    def test_focused_repair_accepts_plain_candidate_id(self):
+        invalid = self._four_complete_sections()
+        focused = self._focused_section(url="candidate-id:5")
+        focused["digest"] = "\n".join(
+            "candidate-id:5" if "candidate-id:5" in line else line
+            for line in focused["digest"].splitlines()
+        )
+        core, calls, _ = self.make_core([invalid, invalid, invalid, focused])
+        core._extract_digest_source_candidates = self.url_extractor
+        resilience.install_digest_response_resilience(core)
+        with mock.patch.object(resilience.time, "sleep"):
+            result = json.loads(core.call_deepseek("key", "system", self.candidate_prompt()))
         self.assertEqual(len(calls), 4)
         self.assertEqual(len(self.url_extractor(result["digest"])), 5)
         self.assertNotIn("candidate-id:", result["digest"])
