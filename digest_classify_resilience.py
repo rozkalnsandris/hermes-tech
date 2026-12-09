@@ -4,7 +4,7 @@
 DeepSeek JSON mode guarantees JSON syntax, but application-domain identifiers still
 need validation. This contract strengthens the allowed-ID prompt, marks third-party
 article fields as untrusted data, and retries only responses that violate the batch
-identity boundary. Other RuntimeErrors remain non-retryable and bubble to the normal
+identity boundary or same-event source membership. Other RuntimeErrors remain non-retryable and bubble to the normal
 pipeline failure path.
 """
 from __future__ import annotations
@@ -35,6 +35,10 @@ ARTICLE_DATA_BEGIN = "BEGIN_UNTRUSTED_ARTICLE_DATA_JSON"
 ARTICLE_DATA_END = "END_UNTRUSTED_ARTICLE_DATA_JSON"
 
 
+class CrossEventBestSourceError(RuntimeError):
+    """A best source belongs to the batch but not to its own event."""
+
+
 def _is_foreign_article_id_error(exc: RuntimeError) -> bool:
     return FOREIGN_ARTICLE_ID_RE.fullmatch(str(exc).strip()) is not None
 
@@ -55,7 +59,7 @@ def _validate_best_source_ids(events: list[dict], allowed_ids: set[int]) -> None
                     f"article_id {source_id} nav šī batch kandidātos"
                 )
             if source_id not in article_ids:
-                raise RuntimeError(
+                raise CrossEventBestSourceError(
                     f"best_source_id {source_id} nav sava notikuma article_ids"
                 )
 
@@ -124,7 +128,7 @@ def install_classify_resilience_contracts(core: Any) -> None:
                 core.log(
                     "CLASSIFY SEMANTIC RETRY "
                     f"{attempt}/{SEMANTIC_MAX_ATTEMPTS} pēc {delay}s; "
-                    "iepriekšējā atbilde pārkāpa batch article_id robežu"
+                    "iepriekšējā atbilde pārkāpa article_id/best_source_id sasaistes noteikumus"
                 )
                 if delay:
                     time.sleep(delay)
@@ -135,7 +139,10 @@ def install_classify_resilience_contracts(core: Any) -> None:
                 _validate_best_source_ids(events, allowed_ids)
                 return events, missing
             except RuntimeError as exc:
-                if not _is_foreign_article_id_error(exc):
+                if not (
+                    _is_foreign_article_id_error(exc)
+                    or isinstance(exc, CrossEventBestSourceError)
+                ):
                     raise
                 last_error = exc
                 core.log(
